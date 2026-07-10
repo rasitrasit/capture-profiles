@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Red Team — Capture de profil device</title>
+<style>
+  body{font-family:ui-monospace,Menlo,Consolas,monospace;background:#0b0f14;color:#cbd5e1;margin:0;padding:16px;font-size:13px}
+  h1{font-size:15px;color:#e2e8f0}
+  button{background:#1d4ed8;color:#fff;border:0;padding:10px 14px;border-radius:6px;font-size:13px;margin:4px 4px 12px 0;cursor:pointer}
+  textarea{width:100%;height:52vh;background:#0f172a;color:#93c5fd;border:1px solid #1e293b;border-radius:6px;padding:8px;font-size:11px}
+  p{color:#94a3b8}
+</style>
+</head>
+<body>
+<h1>Capture de profil — à ouvrir SUR le vrai device (Motorola)</h1>
+<p>Ouvre cette page sur le smartphone cible (ou tout device à cloner), clique
+<b>Capturer</b>, puis <b>Télécharger</b>. Le JSON obtenu remplace les valeurs
+fabriquées de <code>inject.js</code> par des valeurs <b>réelles et mutuellement
+cohérentes</b> — c'est le seul moyen de battre une blue team qui compare à une
+base de profils device (WebGL profond, precision shader, empreintes).</p>
+<button id="cap">📸 Capturer</button>
+<button id="gen" disabled>🧩 Générer profile.js (pour l'extension)</button>
+<button id="dl" disabled>⬇ Télécharger profile.json</button>
+<button id="cpy" disabled>📋 Copier</button>
+<textarea id="out" readonly placeholder="Le profil apparaîtra ici…"></textarea>
+
+<script>
+function glDump() {
+  const c = document.createElement('canvas');
+  const gl = c.getContext('webgl2') || c.getContext('webgl');
+  if (!gl) return { available: false };
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const P = {};
+  const names = ['MAX_TEXTURE_SIZE','MAX_CUBE_MAP_TEXTURE_SIZE','MAX_RENDERBUFFER_SIZE',
+    'MAX_VIEWPORT_DIMS','MAX_VERTEX_ATTRIBS','MAX_VERTEX_UNIFORM_VECTORS',
+    'MAX_FRAGMENT_UNIFORM_VECTORS','MAX_VARYING_VECTORS','MAX_TEXTURE_IMAGE_UNITS',
+    'MAX_COMBINED_TEXTURE_IMAGE_UNITS','ALIASED_LINE_WIDTH_RANGE','ALIASED_POINT_SIZE_RANGE',
+    'RED_BITS','GREEN_BITS','BLUE_BITS','ALPHA_BITS','DEPTH_BITS','STENCIL_BITS'];
+  names.forEach(n => { try { const v = gl.getParameter(gl[n]); P[n] = ArrayBuffer.isView(v) ? Array.from(v) : v; } catch (e) {} });
+  // precision shaders
+  const prec = {};
+  ['VERTEX','FRAGMENT'].forEach(s => ['HIGH_FLOAT','MEDIUM_FLOAT','LOW_FLOAT','HIGH_INT'].forEach(p => {
+    try { const f = gl.getShaderPrecisionFormat(gl[s + '_SHADER'], gl[p]); prec[s + '_' + p] = { rangeMin: f.rangeMin, rangeMax: f.rangeMax, precision: f.precision }; } catch (e) {}
+  }));
+  return {
+    available: true,
+    vendor: gl.getParameter(gl.VENDOR),
+    renderer: gl.getParameter(gl.RENDERER),
+    unmaskedVendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : null,
+    unmaskedRenderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : null,
+    version: gl.getParameter(gl.VERSION),
+    shadingLanguageVersion: gl.getParameter(gl.SHADING_LANGUAGE_VERSION),
+    extensions: gl.getSupportedExtensions(),
+    params: P, precision: prec,
+  };
+}
+function canvasHash() {
+  try {
+    const c = document.createElement('canvas'); c.width = 240; c.height = 60;
+    const x = c.getContext('2d'); x.textBaseline = 'top'; x.font = '14px Arial';
+    x.fillStyle = '#f60'; x.fillRect(10, 5, 80, 40);
+    x.fillStyle = '#069'; x.fillText('VID·FORENSICS ⚡', 12, 12);
+    const d = c.toDataURL(); let h = 0; for (let i = 0; i < d.length; i++) h = (Math.imul(31, h) + d.charCodeAt(i)) | 0;
+    return '0x' + (h >>> 0).toString(16).toUpperCase();
+  } catch (e) { return 'err'; }
+}
+async function capture() {
+  const uad = navigator.userAgentData;
+  let he = null;
+  if (uad && uad.getHighEntropyValues) {
+    try { he = await uad.getHighEntropyValues(['architecture','bitness','model','platform','platformVersion','uaFullVersion','fullVersionList','wow64']); } catch (e) {}
+  }
+  const prof = {
+    capturedAt: new Date().toISOString(),
+    navigator: {
+      userAgent: navigator.userAgent, platform: navigator.platform, vendor: navigator.vendor,
+      hardwareConcurrency: navigator.hardwareConcurrency, deviceMemory: navigator.deviceMemory,
+      maxTouchPoints: navigator.maxTouchPoints, language: navigator.language,
+      languages: navigator.languages, webdriver: navigator.webdriver,
+    },
+    userAgentData: uad ? { brands: uad.brands, mobile: uad.mobile, platform: uad.platform, highEntropy: he } : null,
+    screen: { width: screen.width, height: screen.height, availWidth: screen.availWidth,
+      availHeight: screen.availHeight, colorDepth: screen.colorDepth, pixelDepth: screen.pixelDepth,
+      dpr: window.devicePixelRatio, innerWidth: innerWidth, innerHeight: innerHeight,
+      orientation: screen.orientation ? screen.orientation.type : null },
+    media: {
+      pointerCoarse: matchMedia('(pointer:coarse)').matches,
+      hoverNone: matchMedia('(hover:none)').matches,
+      dark: matchMedia('(prefers-color-scheme:dark)').matches,
+      hdr: matchMedia('(dynamic-range:high)').matches,
+      touchEvent: ('ontouchstart' in window),
+    },
+    webgl: glDump(),
+    canvasHash: canvasHash(),
+  };
+  const out = document.getElementById('out');
+  out.value = JSON.stringify(prof, null, 2);
+  document.getElementById('dl').disabled = false;
+  document.getElementById('cpy').disabled = false;
+  document.getElementById('gen').disabled = false;
+  document.getElementById('dl').dataset.name = 'profile.json';
+  window.__CAPTURE__ = prof;
+}
+// Mappe la capture → format P attendu par inject.js (window.__RT_PROFILE__)
+const GL_ENUM = { // nom → constante WebGL (pour glParams de getParameter)
+  MAX_TEXTURE_SIZE: 0x0D33, MAX_CUBE_MAP_TEXTURE_SIZE: 0x851C, MAX_RENDERBUFFER_SIZE: 0x84E8,
+  MAX_VIEWPORT_DIMS: 0x0D3A, MAX_VERTEX_ATTRIBS: 0x8869, MAX_VERTEX_UNIFORM_VECTORS: 0x8DFB,
+  MAX_FRAGMENT_UNIFORM_VECTORS: 0x8DFD, MAX_VARYING_VECTORS: 0x8DFC,
+  MAX_TEXTURE_IMAGE_UNITS: 0x8872, MAX_COMBINED_TEXTURE_IMAGE_UNITS: 0x8B4D,
+  ALIASED_LINE_WIDTH_RANGE: 0x846E, ALIASED_POINT_SIZE_RANGE: 0x846D,
+};
+function seedFromHash(h) { let s = 0; const str = String(h); for (let i = 0; i < str.length; i++) s = (Math.imul(31, s) + str.charCodeAt(i)) | 0; return (s >>> 0) || 0x9E3779B1; }
+function toProfileP(c) {
+  const he = (c.userAgentData && c.userAgentData.highEntropy) || {};
+  const g = c.webgl || {};
+  const glParams = {};
+  if (g.params) for (const [k, v] of Object.entries(g.params)) if (GL_ENUM[k] != null) glParams[GL_ENUM[k]] = v;
+  return {
+    ua: c.navigator.userAgent, platform: c.navigator.platform, vendor: c.navigator.vendor,
+    cores: c.navigator.hardwareConcurrency, ram: c.navigator.deviceMemory,
+    maxTouchPoints: c.navigator.maxTouchPoints, lang: c.navigator.language, langs: c.navigator.languages,
+    screenW: c.screen.width, screenH: c.screen.height, dpr: c.screen.dpr,
+    dark: c.media.dark, hdr: c.media.hdr,
+    gpuVendor: g.unmaskedVendor, gpuRenderer: g.unmaskedRenderer,
+    glExtensions: g.extensions || undefined, glParams,
+    uaBrands: (c.userAgentData && c.userAgentData.brands) || undefined,
+    chVersion: he.uaFullVersion, chModel: he.model, chPlatformVersion: he.platformVersion,
+    fpSeed: seedFromHash(c.canvasHash),
+  };
+}
+document.getElementById('gen').onclick = () => {
+  if (!window.__CAPTURE__) return;
+  const P = toProfileP(window.__CAPTURE__);
+  document.getElementById('out').value =
+    '/* profile.js — capture réelle du device (rejeu par inject.js). Remplace le fichier profile.js de l\'extension. */\n'
+    + 'window.__RT_PROFILE__ = ' + JSON.stringify(P, null, 2) + ';\n';
+  document.getElementById('dl').dataset.name = 'profile.js';
+};
+document.getElementById('cap').onclick = capture;
+document.getElementById('cpy').onclick = () => navigator.clipboard.writeText(document.getElementById('out').value);
+document.getElementById('dl').onclick = () => {
+  const name = document.getElementById('dl').dataset.name || 'profile.json';
+  const b = new Blob([document.getElementById('out').value], { type: name.endsWith('.js') ? 'text/javascript' : 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(b);
+  a.download = name; a.click();
+};
+</script>
+</body>
+</html>
